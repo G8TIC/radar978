@@ -25,7 +25,7 @@ enum udpstate {
 /*
  * exported functions
  */
-void udp_init(char *, int, int);
+void udp_init(char *, int);
 void udp_close(void);
 void udp_second(void);
 void udp_send(void *, int);

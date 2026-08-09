@@ -43,6 +43,8 @@
 #include "ustime.h"
 #include "mstime.h"
 #include "hex.h"
+#include "stats.h"
+#include "telemetry.h"
 #include "qerror.h"
 
 
@@ -68,7 +70,9 @@ uint32_t seq = 1;
 char username[USERNAME_LEN+1] = "nobody";
 char groupname[GROUPNAME_LEN+1] = "nogroup";
 int qos = 0;
-uint32_t dupe_dl_short_count = 0;
+int stats_interval = STATS_INTERVAL;
+int telemetry_interval = TELEMETRY_INTERVAL;
+uint32_t dupe_dl_short = 0;
 uint32_t dupe_dl_long = 0;
 uint32_t dupe_up_msg = 0;
 uint32_t send_count = 0;
@@ -81,8 +85,8 @@ int num;
  */
 void cleanup(void)
 {
-        /* close beast connection */
-        dump978_close();
+        /* close UAT connection */
+        uat_close();
 
         /* close down UDP */
         udp_close();
@@ -152,69 +156,122 @@ gid_t get_gid(const char * group)
 
 
 /*
- * send_uat() - Send a UAT message to the aggregator
+ * send_message() - Send a message to the aggregator (wrapper)
  */
-static void send_uat(int8_t rssi, uint8 rs, uint8_t *data, int size)
+static void send_message(uint8_t *data, int size)
 {
-        if (data && (size==UAT_LEN_DL_SHORT || size==UAT_LEN_DL_LONG)) {
-        
-        
-                bp->key = key;							/* API key */
-                bp->ts = ustime();						/* timestamp uS */
-                bp->seq = seq++;						/* sequence number */
-                bp->opcode = RADAR_OPCODE_MODE_ES;				/* opcode */
-                
-                /* add auth tag */
-                authtag_sign(bp->atag, AUTHTAG_LEN, bp, sizeof(radar_mode_ac_t)-AUTHTAG_LEN);
+        if (data && size) {
                 
                 /* send to aggregator */
-                udp_send(bp, sizeof(radar_mode_ac_t));				/* send message */
-
-                /* stats for aggregator */
-                ++stats.tx_mode_ac;
-                ++stats.tx_count;
-                stats.tx_bytes += sizeof(radar_mode_ac_t);
+                udp_send(data, size);
                 
                 /* local stats */
                 ++send_count;
-                byte_count += sizeof(radar_mode_ac_t);
+                byte_count += size;
         }
 }
 
 
+/*
+ * send_uat_dl_short() - send a downlink short message
+ */
+static void send_uat_dl_short(int8_t rssi, uint8_t rs, uint8_t *data)
+{
+        if (data) {
+        	radar_dl_short_t buf;
+        	radar_dl_short_t *bp = &buf;
+
+        	bp->ver = RADAR_PROTOCOL_VERSION;				/* protocol version */
+        	bp->type = RADAR_TYPE_DOWNLINK_SHORT;				/* message type */
+                bp->key = key;							/* API key */
+                bp->ts = ustime();						/* timestamp uS */
+                bp->seq = seq++;						/* sequence number */
+                
+                /* RF meta data */
+                bp->rssi = rssi;
+                bp->rs = rs;
+                
+                /* copy UAT data */
+                memcpy(bp->data, data, UAT_LEN_DL_SHORT);
+                
+                /* add auth tag */
+                authtag_sign(bp->atag, AUTHTAG_LEN, bp, sizeof(radar_dl_short_t)-AUTHTAG_LEN);
+                
+                /* send to aggregator */
+                send_message((uint8_t *)bp, sizeof(radar_dl_short_t));				/* send message */
+
+                /* stats for aggregator */
+                ++stats.tx_dl_short;
+                ++stats.tx_count;
+                stats.tx_bytes += sizeof(radar_dl_short_t);
+        }
+}
+
+
+void send_uat_dl_long(int8_t rssi, uint8_t rs, uint8_t *data)
+{
+        if (data) {
+        	radar_dl_long_t buf;
+        	radar_dl_long_t *bp = &buf;
+
+        	/* create header */
+        	bp->ver = RADAR_PROTOCOL_VERSION;				/* protocol version */
+        	bp->type = RADAR_TYPE_DOWNLINK_SHORT;				/* message type */
+                bp->key = key;							/* API key */
+                bp->ts = ustime();						/* timestamp uS */
+                bp->seq = seq++;						/* sequence number */
+
+                /* RF meta data */
+                bp->rssi = rssi;
+                bp->rs = rs;
+                
+                /* copy UAT data */
+                memcpy(bp->data, data, UAT_LEN_DL_LONG);
+                
+                /* add auth tag */
+                authtag_sign(bp->atag, AUTHTAG_LEN, bp, sizeof(radar_dl_long_t)-AUTHTAG_LEN);
+                
+                /* send to aggregator */
+                send_message((uint8_t *)bp, sizeof(radar_dl_long_t));
+
+                /* stats for aggregator */
+                ++stats.tx_dl_long;
+                ++stats.tx_count;
+                stats.tx_bytes += sizeof(radar_dl_long_t);
+        }
+}
+
 
 /*
- * radar_send_keepalive() - send a keepalive message when there's been
+ * send_keepalive() - send a keepalive message when there's been
  * no other traffic in the last second
  */
-void radar_send_keepalive(void)
+static void send_keepalive(void)
 {
-        radar_keepalive_t msg;
-        
-        msg.key = key;
-        msg.ts = ustime();
-        msg.seq = seq++;
-        msg.opcode = RADAR_OPCODE_KEEPALIVE;
+        radar_keepalive_t buf;
+
+        buf.ver = RADAR_PROTOCOL_VERSION;
+        buf.type = RADAR_TYPE_KEEPALIVE;        
+        buf.key = key;
+        buf.ts = ustime();
+        buf.seq = seq++;
         
         /* software version number */
-        msg.ver_hi = VERSION_MAJOR;
-        msg.ver_lo = VERSION_MINOR;
-        msg.patch = VERSION_PATCH;
+        buf.ver_hi = VERSION_MAJOR;
+        buf.ver_lo = VERSION_MINOR;
+        buf.patch = VERSION_PATCH;
         
         /* add auth tag */
-        authtag_sign(&msg.atag[0], AUTHTAG_LEN, &msg, sizeof(radar_keepalive_t) - AUTHTAG_LEN);
+        authtag_sign(&buf.atag[0], AUTHTAG_LEN, &buf, sizeof(radar_keepalive_t) - AUTHTAG_LEN);
                 
         /* send to aggregator */
-        udp_send(&msg, sizeof(radar_keepalive_t));
+        send_message((uint8_t *)&buf, sizeof(radar_keepalive_t));
 
         /* stats for aggregator */
         ++stats.tx_stats;
         ++stats.tx_count;
         stats.tx_bytes += sizeof(radar_keepalive_t);
 }
-
-
-
 
 
 /*
@@ -228,31 +285,26 @@ void radar_process(int8_t rssi, uint8_t rs, uint8_t *data, int len)
                         int dupe = dupe_check_dl_short(data);
                         
                         if (dupe) {                
-                                ++dupe_dl_short_count;
+                                ++dupe_dl_short;
                                 ++stats.dupe_dl_short;
                                 ++stats.dupes;
                         } else {
-                                send_uat(rssi, rs, data, len);
-                                ++stats.sent_uat_dl_short;
-                                ++stats.send_uat;
+                                send_uat_dl_short(rssi, rs, data);
                         }
                 
-                } else if ( len == UAt_LEN_DL_LONG) {
+                } else if ( len == UAT_LEN_DL_LONG) {
                         int dupe = dupe_check_dl_long(data);
                         
                         if (dupe) {                
-                                ++dupe_dl_long_count;
+                                ++dupe_dl_long;
                                 ++stats.dupe_dl_long;
                                 ++stats.dupes;
                         } else {
-                                send_uat(rssi, rs, data, len);
-                                ++stats.sent_uat_dl_long;
-                                ++stats.send_uat;
+                                send_uat_dl_long(rssi, rs, data);
                         }
                 
                 } else {
-                
-                        printf("radar_process() - bad size: %s\n", len);                
+                        printf("radar_process() - bad size: %d\n", len);                
                 }
         }
 }
@@ -269,7 +321,7 @@ static void house_keeping(void)
                         
         /* if we've sent no packets in the last second, send a keep alive */
         if (send_count == 0)
-                radar_send_keepalive();
+                send_keepalive();
                         
         /* restart UDP as a result of SIGHUP */
         if (restart) {
@@ -285,11 +337,11 @@ static void house_keeping(void)
 
         /* foreground stats */
         if (dostats) {
-                printf("Packets forwarded: %3u   Not forwarded (dupes): %3u  Bytes per second: %5u\n", send_count, dupe_ss_count+dupe_es_count, byte_count);
+                printf("Packets forwarded: %3u   Not forwarded (dupes): %3u  Bytes per second: %5u\n", send_count, dupe_dl_short+dupe_dl_long, byte_count);
         }
 
         /* clear the per-second stats */                                
-        send_count = dupe_ss_count = dupe_es_count = byte_count = 0;
+        send_count = dupe_dl_short = dupe_dl_long = byte_count = 0;
                                 
         /* do radio stats and device telemetry */
         stats_second();
@@ -420,9 +472,6 @@ int main(int argc, char *argv[])
          * check params and sanity
          */
 
-        if (!protocol)
-                protocol = RADAR_PROTOCOL_BEAST_TCP;
-
         if (!gotkey || key == 0)
                 qerror("radar: must specify your API key with -k <key>\n");
 
@@ -507,7 +556,7 @@ int main(int argc, char *argv[])
         /*
          * initialise the UDP sub-system
          */
-        udp_init(hostname, qos, rebind);
+        udp_init(hostname, qos);
 
         /*
          * run in background

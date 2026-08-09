@@ -22,24 +22,21 @@ typedef struct {
         uint32_t start;				/* start-up time for station */
         uint32_t now;				/* time for this message */
 
-        uint64_t rx_mode_ac;			/* Mode-A/C redeived count */
-        uint64_t rx_mode_ss;			/* Mode-S Short received count */
-        uint64_t rx_mode_es;			/* Mode-S Extended received count */
+        uint64_t rx_dl_short;			/* short downlink messages*/
+        uint64_t rx_dl_long;			/* long downlink messages */
+        uint64_t rx_uplink;			/* uplink messages */
 
-        uint64_t rx_df[MAX_DF];			/* Mode-S Downlink formats received */
-
-        uint64_t dupe_ac;			/* Duplicate Mode-A/C messages */
-        uint64_t dupe_ss;			/* Duplicate Mode-S Short messages */
-        uint64_t dupe_es;			/* Duplicate Mode-S Extended messages */
+        uint64_t dupe_dl_short;			/* Duplicate downlink short messages */
+        uint64_t dupe_dl_long;			/* Duplicate downlink long messages */
+        uint64_t dupe_uplink;			/* Duplicate uplink messages */
         uint64_t dupes;				/* Overall duplicates */
 
-        uint64_t tx_keepalive;			/* Keepalive messages sent */
-        uint64_t tx_mode_ac;			/* Mode-A/C messages transmitted */
-        uint64_t tx_mode_ss;			/* Mode-S Short messages transmitted */
-        uint64_t tx_mode_es;			/* Mode-S Extended messages transmitted */
-        uint64_t tx_mode_multi;			/* Mode-ES multiframes */
-        uint64_t tx_stats;			/* Number of Stats messages (these) transmitted */
-        uint64_t tx_telemetry;			/* number of telemetry messages */
+        uint64_t tx_keepalive;			/* Keepalive messages sent to aggregator */
+        uint64_t tx_dl_short;			/* Downlink short messages sent to aggregator */
+        uint64_t tx_dl_long;			/* Downlink long messages sent to aggregator */
+        uint64_t tx_uplink;			/* Uplink messages sent to aggregator */
+        uint64_t tx_stats;			/* Stats messages (these) sent to aggregator */
+        uint64_t tx_telemetry;			/* Telemetry sent to aggregator */
 
         uint64_t tx_count;			/* Total number of transmissions */
         uint64_t tx_bytes;			/* Total number of bytes transmitted */

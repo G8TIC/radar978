@@ -14,7 +14,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "radar.h"
+#include "radar978.h"
 
 
 stats_t stats;					/* global for collecting stats */

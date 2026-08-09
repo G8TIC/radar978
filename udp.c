@@ -48,8 +48,6 @@ static int udp_fd;
 static char hostname[HOSTNAME_LEN+1];
 static int qos;
 static int retry = 0;
-static int rebind_interval = 0;
-static int rebind = 0;
 static struct hostent *hostinfo;
 static struct sockaddr_in dest;
 
@@ -177,11 +175,10 @@ void udp_send(void *buf, int size)
 /*
  * udp_init() - initialise the UDP sub-system
  */
-void udp_init(char * host, int qs, int rb)
+void udp_init(char *host, int qs)
 {
         strcpy(hostname, host);
         qos = qs;
-        rebind_interval = rb;
         chgstate(UDP_STATE_IDLE);
 }
 
@@ -203,7 +200,6 @@ void udp_second(void)
                 case UDP_STATE_STARTUP:
                         /* set up outgoing UDP */
                         if (make_socket()) {
-                                rebind = rebind_interval ? rebind_interval : 0;
                                 chgstate(UDP_STATE_RUN);
                         } else {
                                 reset_connection();
@@ -211,6 +207,8 @@ void udp_second(void)
                         break;
                 
                 case UDP_STATE_RUN:
+
+#if 0
                         /* rebind function is for CG-NAT encumbered connections that timeout */
                         if (rebind) {
                                 --rebind;
@@ -221,6 +219,7 @@ void udp_second(void)
                                         chgstate(UDP_STATE_IDLE);
                                 }
                         }
+#endif
                         break;
 
                 case UDP_STATE_RETRY_WAIT:

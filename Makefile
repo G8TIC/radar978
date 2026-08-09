@@ -33,7 +33,7 @@ POSTCOMPILE = @mv -f $(DEPDIR)/$*.Td $(DEPDIR)/$*.d && touch $@
 all : radar978
 
 #radar : CFLAGS += -DDEBUG
-radar : depend $(OBJ) defs.h
+radar978 : depend $(OBJ) defs.h
 	$(CC) $(CFLAGS) $(OBJ) -o $(BIN)
 	@echo "Run 'make install' to install $(BIN) as $(BIN_DIR)$(BIN)"
 

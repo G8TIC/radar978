@@ -11,12 +11,10 @@
 
 #include "defs.h"
 #include "uat.h"
-//#include "stats.h"
-//#include "telemetry.h"
+#include "stats.h"
+#include "telemetry.h"
 #include "authtag.h"
 
-
-#define RADAR_PORT			5978		/* UDP to aggregator */
 
 #define RADAR_PROTOCOL_VERSION		1
 
@@ -26,7 +24,7 @@
 #define RADAR_TYPE_UPLINK		16
 #define RADAR_TYPE_KEEPALIVE		128
 #define RADAR_TYPE_STATS		129
-#define RADAR_TYPE_TELEMETYRY		130
+#define RADAR_TYPE_TELEMETRY		130
 
 
 
@@ -103,13 +101,46 @@ typedef struct {
 } __attribute__((packed)) radar_keepalive_t;
 
 
+/*
+ * radar message type: stats - statistics about messages observed on the radio channel (see stats.c,h)
+ */
+typedef struct {
+        uint8_t  ver;			/* protocol version */
+        uint8_t  type;              	/* message type */
+        uint64_t key;               	/* receiver API key */
+        uint32_t seq;               	/* message sequence number */
+        uint64_t ts; 	              	/* timestamp (micro-seconds) */
+
+        stats_t stats;			/* Radar (radio channel) statistics */
+
+        uint8_t atag[AUTHTAG_LEN];	/* Authentication tag */
+} __attribute__((packed)) radar_stats_t;
+
+
+/*
+ * radar message type: telemetry about operation of the receiver system (see telemetry.c,h)
+ */
+typedef struct {
+        uint8_t  ver;			/* protocol version */
+        uint8_t  type;              	/* message type */
+        uint64_t key;               	/* receiver API key */
+        uint32_t seq;               	/* message sequence number */
+        uint64_t ts; 	              	/* timestamp (micro-seconds) */
+
+        telemetry_t telemetry;		/* Receiver platform telemetry */
+
+        uint8_t atag[AUTHTAG_LEN];	/* Authentication tag */
+} __attribute__((packed)) radar_telemetry_t;
+
 
 
 /*
  * external functions
  */
-void radar_process(int8_t rssi, uint8_t rs, uint8_t *buf, int size);
+void radar_process_uat(int8_t rssi, uint8_t rs, uint64_t, uint8_t *buf, int size);
 void radar_send_keepalive(void);
+void radar_send_stats(void);
+void radar_send_telemetry(void);
 
 
 

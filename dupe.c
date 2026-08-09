@@ -36,7 +36,7 @@ int dupe_check_dl_short(uint8_t *data)
 {
         dupe_dl_short_t *dp;				/* dupe pointer */
                 
-        HASH_FIND(hh, dupe_short, data, UAT_SIZE_DL_SHORT, dp);
+        HASH_FIND(hh, dupe_short, data, UAT_LEN_DL_SHORT, dp);
 
         if (dp) {
 
@@ -91,18 +91,18 @@ int dupe_check_dl_long(uint8_t *data)
 /*
  * clean_dl_short() - clean the downlink short messages
  */
-static int clean_sl_short(uint64_t now)
+static int clean_dl_short(uint64_t now)
 {
         dupe_dl_short_t *dp, *tmp;
         
         int count = 0;
         
-        HASH_ITER(hh, dupe_sl_short, dp, tmp) {        		/* delete-safe itteration */
+        HASH_ITER(hh, dupe_short, dp, tmp) {        		/* delete-safe itteration */
         
                 uint64_t age = now - dp->ts;			/* age of message */
         
                 if (age > DUPE_MAX_AGE) {			/* too old then delete it */
-                        HASH_DEL(dupe_dl_short, dp);
+                        HASH_DEL(dupe_short, dp);
                         free(dp);
                         ++count;
                 }
@@ -117,16 +117,16 @@ static int clean_sl_short(uint64_t now)
  */
 static int clean_dl_long(uint64_t now)
 {
-        dupe_es_t *dp, *tmp;
+        dupe_dl_long_t *dp, *tmp;
         
         int count = 0;
         
-        HASH_ITER(hh, dupe_dl_long, dp, tmp) {        		/* delete-safe itteration */
+        HASH_ITER(hh, dupe_long, dp, tmp) {        		/* delete-safe itteration */
         
                 uint64_t age = now - dp->ts;			/* age of message */
         
                 if (age > DUPE_MAX_AGE) {			/* too old then delete it */
-                        HASH_DEL(dupe_dl_long, dp);
+                        HASH_DEL(dupe_long, dp);
                         free(dp);
                         ++count;
                 }
@@ -152,7 +152,7 @@ int dupe_clean(void)
         count = count_dl_short + count_dl_long;
         
         if (debug > 2 && count)
-                printf("dupe_clean(): deleted %d DL-Short and %d DL-Long messages\n", count_ss, count_es);
+                printf("dupe_clean(): deleted %d DL-Short and %d DL-Long messages\n", count_dl_short, count_dl_long);
 
         return count;
 }

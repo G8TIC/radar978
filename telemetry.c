@@ -52,8 +52,8 @@
 #include <errno.h>
 
 #include "version.h"
-#include "radar.h"
-#include "beast.h"
+#include "radar978.h"
+#include "uat.h"
 #include "arch.h"
 #include "telemetry.h"
 

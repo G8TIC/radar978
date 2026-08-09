@@ -6,8 +6,8 @@
 #ifndef _UDP_H
 #define _UDP_H
 
-#define UDP_HOST		"adsb-in.1090mhz.uk"	/* default host */
-#define UDP_PORT		5997			/* if not specified */
+#define UDP_HOST		"uat-in.1090mhz.uk"	/* default host */
+#define UDP_PORT		5978			/* if not specified */
 #define UDP_RETRY		3			/* retry timer in seconds */
 
 

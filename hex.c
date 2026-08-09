@@ -45,7 +45,7 @@ int hex_digits(char * buf, int max)
 
 /*
  * hex_parse() - parse a hexaecimal string from 'in' and put the binary
- * equivalent at 'out', returning the output length or zero on error
+ * equivalent at 'out', returning the output length or -1 on error
  */
 int hex_parse(uint8_t * out, char *in)
 {
@@ -54,7 +54,7 @@ int hex_parse(uint8_t * out, char *in)
 
         for (p=in, q=out; *p; p+=2, q++) {
                 if (sscanf(p, "%02hhx", q) != 1)
-                        return 0;
+                        return -1;
         }
         return (q - out);
 }

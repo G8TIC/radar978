@@ -18,14 +18,17 @@
 #define UAT_LEN_DL_LONG		34
 #define UAT_LEN_UL_MESSAGE	432
 
+#define UAT_OBS_COUNT		30
+#define UAT_CONNECT_RETRY	5
+
 
 /*
  * enumerated list of connection states
  */
-enum beast_state {
-        BEAST_STATE_DISCONNECTED,                       /* disconnected state */
-        BEAST_STATE_CONNECTED,                          /* connected and receiving data */
-        BEAST_STATE_RETRY_WAIT                          /* waiting to reconnect */
+enum uat_state {
+        UAT_STATE_DISCONNECTED,                       /* disconnected state */
+        UAT_STATE_CONNECTED,                          /* connected and receiving data */
+        UAT_STATE_RETRY_WAIT                          /* waiting to reconnect */
 };
 
 
@@ -38,11 +41,11 @@ extern int uat_fd;
 /*
  * exported functions
  */
-int uat_init(void);
+void uat_init(char *, uint16_t);
 void uat_run(void);
 void uat_second(void);
 void uat_close(void);
-void uat_read(void);
+int uat_read(void);
 void uat_reset_connection(void);
 
 #endif

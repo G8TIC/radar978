@@ -1,12 +1,9 @@
 /*
- * uat.c -- Implement the ADS-B BEAST protocol
+ * uat.c -- UAT protocol using dump978
  * Author: Michael J. Tubby B.Sc. MIET  mike@tubby.org
  *
- * ABSTRACT
- *
- * Implement he BEAST binary block-mode protocol over a TCP/IP
- * connection, a USB serial connection or a physical serial port.
- *
+ * Implement the UAT raw protocol connection
+ 
  * Make a TCP/IP connection to a source of the BEAST protocol on 
  * TCP/localhost.30005 as provided by Readsb and Dump1090 or from a
  * read or virtual serial port for Mode-S-Beast hardware.
@@ -34,7 +31,7 @@
 #include <sys/time.h>
 #include <errno.h>
 
-#include "radar.h"
+#include "radar978.h"
 #include "defs.h"
 #include "uat.h"
 #include "telemetry.h"
@@ -47,6 +44,9 @@
 #endif
 
 
+#define UAT_BUFFER_SIZE    4096
+#define UAT_RECORD_SIZE    1024
+
 /*
  * external variables
  */
@@ -58,39 +58,27 @@ extern int debug;
  */
 int uat_fd = 0;
 
+
 /*
  * local variables
  */
-static enum uat_mode mode = BEAST_MODE_NONE;
-static int state;
 static uint16_t pps = 0;
-static enum uat_state constate;
+static enum uat_state state;
 static char hostname[HOSTNAME_LEN+1];
 static uint16_t port;
 static struct sockaddr_in saddr;
 static int retry_count;
-static char dev[BEAST_SERIAL_PORT_NAME+1];
-static speed_t speed;
 static int obs_count = 0;
+static char uat_buffer[UAT_BUFFER_SIZE];
+static size_t uat_buffer_used;
+
+
 
 
 /*
- * chgconstate() - change connection state with optional debugging
+ * chgstate() - change connection state with optional debugging
  */
-static void chgconstate(enum uat_state new)
-{
-#ifdef DEBUG_BEAST
-        if (debug > 4)
-                printf("chgstate(): %d -> %d\n", constate, new);
-#endif
-        constate = new;
-}
-
-
-/*
- * chgstate() - change uat protocol state with optional debugging
- */
-static void chgstate(int new)
+static void chgstate(enum uat_state new)
 {
 #ifdef DEBUG_BEAST
         if (debug > 4)
@@ -101,105 +89,312 @@ static void chgstate(int new)
 
 
 /*
- * process_frame() - process a decoded (de-escaped) BEAST frame
+ * Parse the dump978 timestamp:
+ *
+ *     t=seconds.milliseconds
+ *
+ * into milliseconds since the Unix epoch.
  */
-static void process_frame(uint8_t *bp, int size)
+static int parse_timestamp(char *s, uint64_t *timestamp)
 {
-        if (bp[0] >= 0x31 && bp[0] <= 0x33) {
-                radar_process(&bp[1], bp[7], &bp[8], size-8);
-                ++pps;
+    char *p;
+    char *end;
+    uint64_t seconds;
+    uint64_t milliseconds = 0;
+    int digits = 0;
+
+    errno = 0;
+    seconds = strtoull(s, &end, 10);
+
+    if (errno != 0 || end == s)
+        return -1;
+
+    p = end;
+
+    if (*p == '.') {
+        p++;
+
+        while (*p >= '0' && *p <= '9' && digits < 3) {
+            milliseconds = milliseconds * 10 + (*p - '0');
+            p++;
+            digits++;
         }
-        
-        obs_count = BEAST_OBS_COUNT;
+
+        /*
+         * Scale fractional values if fewer than three digits
+         * were supplied:
+         *
+         *     .1   -> 100 ms
+         *     .12  -> 120 ms
+         *     .123 -> 123 ms
+         */
+        while (digits < 3) {
+            milliseconds *= 10;
+            digits++;
+        }
+
+        /*
+         * More than three fractional digits are not expected.
+         */
+        if (*p >= '0' && *p <= '9')
+            return -1;
+    }
+
+    if (*p != '\0')
+        return -1;
+
+    *timestamp = seconds * 1000 + milliseconds;
+
+    return 0;
 }
 
 
 /*
- * process_input() - process a chunk of BEAST protocol input from a TCP or serial connection
+ * Parse RSSI, retaining one decimal place.
+ *
+ * Examples:
+ *
+ *     -17.4 -> -174
+ *     -21.0 -> -210
+ *     -9    ->  -90
  */
-static void process_input(uint8_t *bp, int size)
+static int parse_rssi(char *s, int16_t *rssi_x10)
 {
-        static uint8_t buf[BEAST_MAX_FRAME];
-        static uint8_t *op = buf;
-        uint8_t b;
-        int sz;
+    char *p;
+    char *end;
+    long whole;
+    long fraction = 0;
+    int negative;
 
-#ifdef DEBUG_BEAST
-        printf("process_input(): size: %d\n", size);
-#endif
+    negative = (*s == '-');
 
-        ++telemetry.socket_reads;
-        telemetry.bytes_read += size;
+    errno = 0;
+    whole = strtol(s, &end, 10);
+
+    if (errno != 0 || end == s)
+        return -1;
+
+    p = end;
+
+    if (*p == '.') {
+        p++;
+
+        if (*p < '0' || *p > '9')
+            return -1;
+
+        fraction = *p - '0';
+        p++;
 
         /*
-         * process a hunk of data from the Beast TCP connection and decode and 
-         * pass frames up to process_frame()
+         * dump978 RSSI has one decimal place. Do not silently
+         * accept a different precision.
          */
-         while (size--) {
-                b = *bp++;
+        if (*p >= '0' && *p <= '9')
+            return -1;
+    }
 
-                sz = op - buf;
+    if (*p != '\0')
+        return -1;
 
-                if (sz > sizeof(buf)) {
-                        op = buf;
-                        chgstate(0);
-                }
-                
-#ifdef DEBUG_BEAST
-                printf("process_input(): b=%02X sz=%d state=%d\n", b, sz, state);
-#endif
+    /*
+     * strtol() has already applied the sign to the whole part.
+     */
+    if (negative)
+        whole = whole * 10 - fraction;
+    else
+        whole = whole * 10 + fraction;
 
-                switch (state) {
-                        case 0:							/* wait for first instance of Escape */
-                                if (b == BEAST_ESC) {
-                                        chgstate(1);
-                                        op = buf;
-                                } else {
-                                        ;
-                                }
-                                break;
-                        
-                        case 1:							/* look for start of frame */
-                                if (b >= 0x31 && b <= 0x33) {
-                                        *op++ = b;
-                                        chgstate(2);				/* start of frame */
-                                } else {
-                                        chgstate(0);				/* all other chars including Escape */
-                                }
-                                break;
-                                
-                        case 2:							/* inside frame */
-                                if (b == BEAST_ESC) {
-                                        chgstate(3);				/* seen an Escape inside the frame */
-                                } else {
-                                        *op++ = b;				/* copy bytes */
-                                }
-                                break;
-                                
-                        case 3:
-                                if (b == BEAST_ESC) {				/* Escaped, Escape or end of frame ? */
-                                        *op++ = BEAST_ESC;
-                                        chgstate(2);
-                                } else {
-                                        if (sz) {
-                                                process_frame(buf, sz);		/* process frame */
-                                                op = buf;
-                                                ++telemetry.frames_good;
+    if (whole < INT16_MIN || whole > INT16_MAX)
+        return -1;
 
-                                                if (b >= 0x31 && b <= 0x33) {
-                                                        *op++ = b;
-                                                        chgstate(2);		/* next frame */
-                                                } else {
-                                                        chgstate(1);
-                                                }
-                                        } else {
-                                                chgstate(0);			/* error reset */
-                                                ++telemetry.frames_bad;
-                                        }
-                                }
-                                break;
-                }                
+    *rssi_x10 = (int16_t)whole;
+
+    return 0;
+}
+
+
+/*
+ * Parse one complete dump978 raw record.
+ *
+ * record is writable, NUL terminated, and does not include the
+ * terminating newline.
+ */
+static void uat_record(char *record)
+{
+    uint8_t data[UAT_LEN_DL_LONG];
+    uint64_t timestamp = 0;
+    int16_t rssi_x10 = 0;
+    uint8_t rs = 0;
+
+    char *semicolon;
+    char *metadata;
+    char *field;
+    char *saveptr;
+    char *end;
+
+    long value;
+    int size;
+
+    /*
+     * Raw dump978 record types:
+     *
+     *     '-'   downlink
+     *     '+'   uplink
+     *     '!'   metadata
+     *
+     * We currently process downlinks only.
+     */
+    if (record[0] != '-')
+        return;
+
+    /*
+     * Separate the hexadecimal UAT message from its metadata.
+     *
+     *     -HEXHEXHEX;rs=...;rssi=...;t=...;
+     */
+    semicolon = strchr(record + 1, ';');
+
+    if (semicolon == NULL)
+        return;
+
+    *semicolon = '\0';
+    metadata = semicolon + 1;
+
+    /*
+     * Convert the hexadecimal payload back to binary.
+     */
+    size = hex_parse(data, record + 1);
+
+    if (size < 0)
+        return;
+
+    /*
+     * A downlink must be either a Basic or Long UAT message.
+     */
+    if (size != UAT_LEN_DL_SHORT && size != UAT_LEN_DL_LONG)
+        return;
+
+    /*
+     * Metadata fields are optional.
+     *
+     * In particular, dump978 normally omits rs= when no Reed-Solomon
+     * corrections were required, so rs defaults to zero.
+     *
+     * Unknown metadata fields are deliberately ignored.
+     */
+    field = strtok_r(metadata, ";", &saveptr);
+
+    while (field != NULL) {
+        if (strncmp(field, "rs=", 3) == 0) {
+            errno = 0;
+            value = strtol(field + 3, &end, 10);
+
+            if (errno != 0 || end == field + 3 || *end != '\0')
+                return;
+
+            if (value < 0 || value > UINT8_MAX)
+                return;
+
+            rs = (uint8_t)value;
         }
+
+        else if (strncmp(field, "rssi=", 5) == 0) {
+            if (parse_rssi(field + 5, &rssi_x10) < 0)
+                return;
+        }
+
+        else if (strncmp(field, "t=", 2) == 0) {
+            if (parse_timestamp(field + 2, &timestamp) < 0)
+                return;
+        }
+
+        field = strtok_r(NULL, ";", &saveptr);
+    }
+
+    radar_process_uat(rssi_x10, rs, timestamp, data, size);
+}
+
+
+/*
+ * Process data received from the dump978 TCP socket.
+ *
+ * TCP is a byte stream. A single read() may therefore contain part
+ * of one record, exactly one record, several records, or arbitrary
+ * combinations thereof.
+ *
+ * dump978 records are newline terminated, so complete records are
+ * reconstructed here before being passed to uat_record().
+ *
+ * Returns:
+ *
+ *      0   success / no fatal error
+ *     -1   connection closed or fatal read error
+ */
+int uat_read(void)
+{
+    ssize_t n;
+    char *newline;
+    size_t record_length;
+    size_t consumed;
+
+    /*
+     * If the input buffer has filled without producing a complete
+     * line then the input stream is malformed. Drop the accumulated
+     * data and attempt to resynchronise.
+     */
+    if (uat_buffer_used == sizeof(uat_buffer))
+        uat_buffer_used = 0;
+
+    n = read(uat_fd, uat_buffer + uat_buffer_used, sizeof(uat_buffer) - uat_buffer_used);
+
+    if (n == 0)
+        return -1;
+
+    if (n < 0) {
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+            return 0;
+
+        return -1;
+    }
+
+    uat_buffer_used += (size_t)n;
+
+    /*
+     * Process every complete record currently in the buffer.
+     */
+    while ((newline = memchr(uat_buffer, '\n', uat_buffer_used)) != NULL) {
+        record_length = (size_t)(newline - uat_buffer);
+
+        /*
+         * Silently discard an implausibly long record.
+         */
+        if (record_length < UAT_RECORD_SIZE) {
+            char record[UAT_RECORD_SIZE];
+
+            memcpy(record, uat_buffer, record_length);
+            record[record_length] = '\0';
+
+            /*
+             * dump978 normally uses LF, but tolerate CRLF.
+             */
+            if (record_length > 0 && record[record_length - 1] == '\r')
+                record[record_length - 1] = '\0';
+
+            uat_record(record);
+        }
+
+        /*
+         * Remove this record, including its newline, from the
+         * accumulation buffer.
+         */
+        consumed = record_length + 1;
+        uat_buffer_used -= consumed;
+
+        if (uat_buffer_used != 0)
+            memmove(uat_buffer, newline + 1, uat_buffer_used);
+    }
+
+    return 0;
 }
 
 
@@ -216,46 +411,11 @@ void uat_reset_connection(void)
         if (debug)
                 printf("uat_reset_connection(): BEAST connection reset... start retry timer...\n");
         
-        retry_count = BEAST_CONNECT_RETRY;
+        retry_count = UAT_CONNECT_RETRY;
 
-        chgconstate(BEAST_STATE_RETRY_WAIT);
+        chgstate(UAT_STATE_RETRY_WAIT);
 }
 
-
-/*
- * connect_serial() - attempt to make a connection
- */
-static int connect_serial(void)
-{
-        uat_fd = open(dev, O_RDWR | O_NOCTTY | O_NDELAY | O_NONBLOCK);
-
-        if (uat_fd > 0) {
-                struct termios term;
-        
-                tcgetattr(uat_fd, &term);			/* get old port settings */
-                        
-                term.c_iflag = term.c_oflag = term.c_lflag = 0;
-                        
-                term.c_cflag |= speed;				/* speed is stored at start-up */
-                term.c_cflag |= CREAD;				/* enable receiver */
-                term.c_cflag |= CS8;				/* 8-bit data */
-                term.c_cflag |= CLOCAL;				/* No modem controls */
-                term.c_cflag |= CRTSCTS;			/* hardware flow control */
-                term.c_iflag |= IGNBRK;				/* ignore Break on input */
-
-                term.c_cc[VMIN] = 0;				/* we're using non-blocking so don't set these */
-                term.c_cc[VTIME] = 0;
-
-                tcsetattr(uat_fd, TCSAFLUSH, &term);		/* set attribues and flush input */
-                tcflush(uat_fd, TCIFLUSH);
-
-                ++telemetry.connect_success;
-                return uat_fd;
-        } else {
-                ++telemetry.connect_fail;
-                return 0;
-        }
-}
 
 
 /*
@@ -299,6 +459,7 @@ static int connect_socket(void)
 }
 
 
+#if 0
 /*
  * uat_read() - called from main when poll() indicates that there's something
  * to be read from a Beast device (TCP or serial)
@@ -306,7 +467,7 @@ static int connect_socket(void)
 void uat_read(void)
 {
         int size;
-        uint8_t buf[BEAST_BUF_SIZE];
+        uint8_t buf[UAT_BUF_SIZE];
         
         /* data available or connection closed - do a read to find out which */
         size = read(uat_fd, buf, sizeof(buf));
@@ -326,34 +487,24 @@ void uat_read(void)
                 ++telemetry.socket_error;
         }
 }
+#endif
+
+
 
 
 /*
- * uat_serial_init() - initialise the BEAST connection to a serial port
+ * uat_init() - initialise UAT connection
  */
-void uat_serial_init(char *port, speed_t spd)
+void uat_init(char *addr, uint16_t prt)
 {
-        mode = BEAST_MODE_SERIAL;
-        strncpy(dev, port, BEAST_SERIAL_PORT_NAME);
-        speed = spd;
-        chgconstate(BEAST_STATE_DISCONNECTED);
-}
-
-
-/*
- * uat_tcp_init() - initialise BEAST conenction over TCP
- */
-void uat_tcp_init(char *addr, uint16_t prt)
-{
-        mode = BEAST_MODE_TCP;
         strncpy(hostname, addr, HOSTNAME_LEN);
         port = prt;
-        chgconstate(BEAST_STATE_DISCONNECTED);
+        chgstate(UAT_STATE_DISCONNECTED);
 }
 
 
 /*
- * uat_close() - shutdown the BEAST connection
+ * uat_close() - shutdown UAT connection
  */
 void uat_close(void)
 {
@@ -369,37 +520,23 @@ void uat_close(void)
  */
 void uat_second(void)
 {
-        switch (constate) {
+        switch (state) {
 
-                case BEAST_STATE_DISCONNECTED:
-                         /* attempt to connect or reconnect to the BEAST source */
-                        if (mode == BEAST_MODE_TCP) {
-                                if (connect_socket()) {
-                                        /* connect success */
-                                        chgconstate(BEAST_STATE_CONNECTED);
+                case UAT_STATE_DISCONNECTED:
+                         /* attempt to connect or reconnect to the UAT source */
+                        if (connect_socket()) {
+                                /* connect success */
+                                chgstate(UAT_STATE_CONNECTED);
                                         
-                                        /* reset obs counter */
-                                        obs_count = BEAST_OBS_COUNT;
-                                } else {
-                                        /* connect failed */
-                                        uat_reset_connection();
-                                }
-
-                        } else if (mode == BEAST_MODE_SERIAL) {
-                                if (connect_serial()) {
-                                        /* connect success */
-                                        chgconstate(BEAST_STATE_CONNECTED);
-                                        
-                                        /* reset obs counter */
-                                        obs_count = BEAST_OBS_COUNT;
-                                } else {
-                                        /* connect failed */
-                                        uat_reset_connection();
-                                }
+                                /* reset obs counter */
+                                obs_count = UAT_OBS_COUNT;
+                        } else {
+                                /* connect failed */
+                                uat_reset_connection();
                         }
                         break;
 
-                case BEAST_STATE_CONNECTED:
+                case UAT_STATE_CONNECTED:
                         /* watch the obs counter */
                         if (obs_count) {
                                 --obs_count;
@@ -411,14 +548,14 @@ void uat_second(void)
                         }
                         break;
 
-                case BEAST_STATE_RETRY_WAIT:
+                case UAT_STATE_RETRY_WAIT:
                         /* count down and retry */                
                         if (retry_count) {
                                 --retry_count;
                                 if (!retry_count) {
                                         if (debug)
                                                 printf("uat_second(): change state to allow re-connect\n");
-                                        chgconstate(BEAST_STATE_DISCONNECTED);
+                                        chgstate(UAT_STATE_DISCONNECTED);
                                 }
                         }
                         break;
@@ -427,3 +564,5 @@ void uat_second(void)
         telemetry.packets_per_second = pps;
         pps = 0;
 }
+
+

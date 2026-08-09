@@ -18,7 +18,7 @@
  * a data type for holding duplicate checks on short downlink messages
  */
 typedef struct {
-        uint8_t buf[UAT_LEN_DL_SHORT];
+        uint8_t data[UAT_LEN_DL_SHORT];
         uint64_t ts;
         UT_hash_handle hh;
 } dupe_dl_short_t;
@@ -28,7 +28,7 @@ typedef struct {
  * a data type for holding duplicate checks on long downlink messages
  */
 typedef struct {
-        uint8_t buf[UAT_LEN_DL_LONG];
+        uint8_t data[UAT_LEN_DL_LONG];
         uint64_t ts;
         UT_hash_handle hh;
 } dupe_dl_long_t;

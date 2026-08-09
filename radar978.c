@@ -51,7 +51,7 @@
 /*
  * global variables
  */
-int ending = 0;
+volatile int ending = 0;
 int isdaemon = 0;
 int protocol = 0;
 int dosyslog = 0;
@@ -175,7 +175,7 @@ static void send_message(uint8_t *data, int size)
 /*
  * send_uat_dl_short() - send a downlink short message
  */
-static void send_uat_dl_short(int8_t rssi, uint8_t rs, uint8_t *data)
+static void send_uat_dl_short(int8_t rssi, uint8_t rs, uint64_t ts, uint8_t *data)
 {
         if (data) {
         	radar_dl_short_t buf;
@@ -184,8 +184,8 @@ static void send_uat_dl_short(int8_t rssi, uint8_t rs, uint8_t *data)
         	bp->ver = RADAR_PROTOCOL_VERSION;				/* protocol version */
         	bp->type = RADAR_TYPE_DOWNLINK_SHORT;				/* message type */
                 bp->key = key;							/* API key */
-                bp->ts = ustime();						/* timestamp uS */
                 bp->seq = seq++;						/* sequence number */
+                bp->ts = ts ? ts : ustime();					/* timestamp uS */
                 
                 /* RF meta data */
                 bp->rssi = rssi;
@@ -208,7 +208,7 @@ static void send_uat_dl_short(int8_t rssi, uint8_t rs, uint8_t *data)
 }
 
 
-void send_uat_dl_long(int8_t rssi, uint8_t rs, uint8_t *data)
+void send_uat_dl_long(int8_t rssi, uint8_t rs, uint64_t ts, uint8_t *data)
 {
         if (data) {
         	radar_dl_long_t buf;
@@ -218,8 +218,8 @@ void send_uat_dl_long(int8_t rssi, uint8_t rs, uint8_t *data)
         	bp->ver = RADAR_PROTOCOL_VERSION;				/* protocol version */
         	bp->type = RADAR_TYPE_DOWNLINK_SHORT;				/* message type */
                 bp->key = key;							/* API key */
-                bp->ts = ustime();						/* timestamp uS */
                 bp->seq = seq++;						/* sequence number */
+                bp->ts = ts ? ts: ustime();					/* timestamp uS */
 
                 /* RF meta data */
                 bp->rssi = rssi;
@@ -243,8 +243,7 @@ void send_uat_dl_long(int8_t rssi, uint8_t rs, uint8_t *data)
 
 
 /*
- * send_keepalive() - send a keepalive message when there's been
- * no other traffic in the last second
+ * send_keepalive() - send a keepalive message when there's been no other traffic in the last second
  */
 static void send_keepalive(void)
 {
@@ -253,8 +252,8 @@ static void send_keepalive(void)
         buf.ver = RADAR_PROTOCOL_VERSION;
         buf.type = RADAR_TYPE_KEEPALIVE;        
         buf.key = key;
-        buf.ts = ustime();
         buf.seq = seq++;
+        buf.ts = ustime();
         
         /* software version number */
         buf.ver_hi = VERSION_MAJOR;
@@ -275,9 +274,74 @@ static void send_keepalive(void)
 
 
 /*
- * radar_process() - process a radar message from Dump978 Raw
+ * radar_send_stats() - send statistics about the radio channel
  */
-void radar_process(int8_t rssi, uint8_t rs, uint8_t *data, int len)
+void radar_send_stats(void)
+{
+        radar_stats_t buf;
+        
+        buf.ver = RADAR_PROTOCOL_VERSION;
+        buf.type = RADAR_TYPE_STATS;
+        buf.key = key;
+        buf.seq = seq++;
+        buf.ts = ustime();
+
+        /* copy stats data */
+        buf.stats = stats;
+        
+        /* add auth tag */
+        authtag_sign(&buf.atag[0], AUTHTAG_LEN, &buf, sizeof(radar_stats_t) - AUTHTAG_LEN);
+                
+        /* send to aggregator */
+        udp_send(&buf, sizeof(radar_stats_t));
+
+        /* stats for aggregator */
+        ++stats.tx_stats;
+        ++stats.tx_count;
+        stats.tx_bytes += sizeof(radar_stats_t);
+                
+        /* local stats */
+        ++send_count;
+        byte_count += sizeof(radar_stats_t);
+}
+
+
+/*
+ * radar_send_telemetry() - send telemetry about the receiver station itself
+ */
+void radar_send_telemetry(void)
+{
+        radar_telemetry_t buf;
+        
+        buf.ver = RADAR_PROTOCOL_VERSION;
+        buf.type = RADAR_TYPE_TELEMETRY;
+        buf.key = key;
+        buf.seq = seq++;
+        buf.ts = ustime();
+        
+        buf.telemetry = telemetry;
+        
+        /* add auth tag */
+        authtag_sign(&buf.atag[0], AUTHTAG_LEN, &buf, sizeof(radar_telemetry_t) - AUTHTAG_LEN);
+                
+        /* send to aggregator */
+        udp_send(&buf, sizeof(radar_telemetry_t));
+
+        /* stats for aggregator */
+        ++stats.tx_telemetry;
+        ++stats.tx_count;
+        stats.tx_bytes += sizeof(radar_telemetry_t);
+                
+        /* local stats */
+        ++send_count;
+        byte_count += sizeof(radar_telemetry_t);
+}
+
+
+/*
+ * radar_process_uat() - process a radar message from Dump978 Raw
+ */
+void radar_process_uat(int8_t rssi, uint8_t rs, uint64_t ts, uint8_t *data, int len)
 {
         if (data) {							/* only valid data */
         
@@ -289,7 +353,7 @@ void radar_process(int8_t rssi, uint8_t rs, uint8_t *data, int len)
                                 ++stats.dupe_dl_short;
                                 ++stats.dupes;
                         } else {
-                                send_uat_dl_short(rssi, rs, data);
+                                send_uat_dl_short(rssi, rs, ts, data);
                         }
                 
                 } else if ( len == UAT_LEN_DL_LONG) {
@@ -300,7 +364,7 @@ void radar_process(int8_t rssi, uint8_t rs, uint8_t *data, int len)
                                 ++stats.dupe_dl_long;
                                 ++stats.dupes;
                         } else {
-                                send_uat_dl_long(rssi, rs, data);
+                                send_uat_dl_long(rssi, rs, ts, data);
                         }
                 
                 } else {
@@ -570,7 +634,7 @@ int main(int argc, char *argv[])
         /*
          * initialise UAT 978MHz
          */
-        uat_init();
+        uat_init(localaddress, port);
 
         /*
          * start the housekeeping timer
